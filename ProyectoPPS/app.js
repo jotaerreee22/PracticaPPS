@@ -28,15 +28,73 @@ app.use(session({
     cookie: { secure: false }
 }));
 
-// Configuración de Multer para fotos
-const storage = multer.diskStorage({
-    destination: './public/uploads/',
-    filename: (req, file, cb) => {
-        cb(null, Date.now() + path.extname(file.originalname));
-    }
-});
-const upload = multer({ storage: storage });
 
+
+const fs = require('fs');
+
+const crypto = require('crypto');
+ 
+const carpetaFotos = path.join(
+
+    __dirname, 'public', 'uploads'
+
+);
+ 
+fs.mkdirSync(carpetaFotos, { recursive: true });
+ 
+const formatos = {
+
+    'image/jpeg': '.jpg',
+
+    'image/png': '.png',
+
+    'image/webp': '.webp'
+
+};
+ 
+const storage = multer.diskStorage({
+
+    destination: (req, file, cb) => {
+
+        cb(null, carpetaFotos);
+
+    },
+ 
+    filename: (req, file, cb) => {
+
+        cb(null, crypto.randomUUID() + formatos[file.mimetype]);
+
+    }
+
+});
+ 
+const upload = multer({
+
+    storage: storage,
+ 
+    limits: {
+
+        fileSize: 5 * 1024 * 1024
+
+    },
+ 
+    fileFilter: (req, file, cb) => {
+
+        if (formatos[file.mimetype]) {
+
+            cb(null, true);
+
+        } else {
+
+            cb(new Error('Solo se permiten imágenes JPG, PNG o WEBP'));
+
+        }
+
+    }
+
+});
+
+ 
 // Base de datos simulada en memoria (Usuarios sin @)
 let bd = {
     usuarios: [
@@ -121,18 +179,19 @@ app.get('/admin/usuarios', function(req, res, next) {
     }
  
     const sqlUsuarios = `
-        SELECT
-            usuario AS id,
-            usuario AS email,
-            nombre,
-            grupo,
-            CASE
-                WHEN admin = 1 THEN 'admin'
-                ELSE 'user'
-            END AS rol
-        FROM usuarios
-        ORDER BY nombre
-    `;
+    SELECT
+        usuario AS id,
+        usuario AS email,
+        nombre,
+        grupo,
+        foto,
+        CASE
+            WHEN admin = 1 THEN 'admin'
+            ELSE 'user'
+        END AS rol
+    FROM usuarios
+    ORDER BY nombre
+`; 
  
     db.all(sqlUsuarios, [], (err, usuarios) => {
         if (err) return next(err);
@@ -142,7 +201,9 @@ app.get('/admin/usuarios', function(req, res, next) {
             [],
             (err, grupos) => {
                 if (err) return next(err);
- 
+                console.log(usuarios);
+                console.log(grupos);
+
                 res.render('admin_usuarios', {
                     usuarios,
                     grupos
@@ -153,74 +214,87 @@ app.get('/admin/usuarios', function(req, res, next) {
 });
 /* ALTA DE USUARIOS - SQLITE3 */
  
-app.post('/admin/usuario/alta', upload.single('foto'),
+app.post('/admin/usuario/alta',
+ 
+    function(req, res, next) {
+        if (!req.session.usuario ||
+            req.session.usuario.rol !== 'admin') {
+            return res.status(403).send('Acceso denegado');
+        }
+ 
+        next();
+    },
+ 
+    upload.single('foto'),
+ 
     async function(req, res, next) {
  
-    const administrador = req.session.usuario;
+        const { nombre, email, pass, grupoId } = req.body;
  
-    if (!administrador) {
-        return res.redirect('/');
-    }
+        const borrarFoto = () => {
+            if (req.file) {
+                fs.unlink(req.file.path, () => {});
+            }
+        };
  
-    if (administrador.rol !== 'admin') {
-        return res.status(403).send('Acceso denegado');
-    }
+        if (!req.file) {
+            return res.status(400).send(
+                'Debes adjuntar una foto de perfil'
+            );
+        }
  
-    const { nombre, email, pass, grupoId } = req.body;
+        if (!nombre?.trim() || !email?.trim() ||
+            typeof pass !== 'string' || pass.length < 8 ||
+            Buffer.byteLength(pass, 'utf8') > 72) {
  
-    const nombreLimpio = (nombre || '').trim();
-    const nuevoUsuario = (email || '').trim();
-    const password = pass || '';
+            borrarFoto();
  
-    if (!nombreLimpio || !nuevoUsuario || !password) {
-        return res.status(400).send(
-            'Nombre, usuario y contraseña son obligatorios'
-        );
-    }
+            return res.status(400).send(
+                'Datos de registro no válidos'
+            );
+        }
  
-    const grupo = grupoId ? Number(grupoId) : null;
+        const grupo = grupoId ? Number(grupoId) : null;
+        const foto = req.file.filename;
  
-    if (grupo !== null &&
-        (!Number.isSafeInteger(grupo) || grupo <= 0)) {
-        return res.status(400).send('Grupo no válido');
-    }
+        if (grupo !== null &&
+            (!Number.isSafeInteger(grupo) || grupo <= 0)) {
+            borrarFoto();
+            return res.status(400).send('Grupo no válido');
+        }
  
-    try {
-        const passwordHash = await bcrypt.hash(password, 12);
+        try {
+            const hash = await bcrypt.hash(pass, 12);
  
-        const sql = `
-            INSERT INTO usuarios
-                (usuario, nombre, password, grupo, admin)
-            VALUES (?, ?, ?, ?, ?)
-        `;
+            const sql = `
+                INSERT INTO usuarios
+                (usuario, nombre, password, grupo, admin, foto)
+                VALUES (?, ?, ?, ?, ?, ?)
+            `;
  
-        db.run(
-            sql,
-            [
-                nuevoUsuario,
-                nombreLimpio,
-                passwordHash,
+            db.run(sql, [
+                email.trim(),
+                nombre.trim(),
+                hash,
                 grupo,
-                0
-            ],
-            function(err) {
-                if (err) {
-                    if (err.code === 'SQLITE_CONSTRAINT') {
-                        return res.status(400).send(
-                            'El usuario ya existe o el grupo no es válido'
-                        );
-                    }
+                0,
+                foto
+            ], function(err) {
  
+                if (err) {
+                    borrarFoto();
                     return next(err);
                 }
  
                 res.redirect('/admin/usuarios');
-            }
-        );
-    } catch (err) {
-        next(err);
+            });
+ 
+        } catch (err) {
+            borrarFoto();
+            next(err);
+        }
     }
-});
+);
 
 /* ELIMINAR USUARIO */
 app.get('/admin/usuario/eliminar/:id', function(req, res) {

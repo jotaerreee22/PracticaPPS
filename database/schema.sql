@@ -22,3 +22,13 @@ CREATE TABLE IF NOT EXISTS mensajes (
     FOREIGN KEY (grupo) REFERENCES grupos(id_grupo),
     FOREIGN KEY (usuario) REFERENCES usuarios(usuario)
 );
+
+CREATE TABLE IF NOT EXISTS usuarios (
+    usuario TEXT PRIMARY KEY,
+    nombre TEXT,
+    password TEXT,
+    grupo INTEGER,
+    admin NUMERIC,
+    foto TEXT,
+    FOREIGN KEY (grupo) REFERENCES grupos(id_grupo)
+);
